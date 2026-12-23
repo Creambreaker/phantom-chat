@@ -1,0 +1,20 @@
+[Unit]
+Description=Phantom Chat FastAPI + WebSocket Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/phantom-chat
+Environment=PHANTOM_HOST=0.0.0.0
+Environment=PHANTOM_PORT=8000
+Environment=PHANTOM_DATA_DIR=/opt/phantom-chat/data
+Environment=PHANTOM_TRUST_PROXY_HEADERS=0
+Environment=PHANTOM_TRUSTED_PROXY_IPS=127.0.0.1,::1
+Environment=PHANTOM_DISABLE_DOCS=1
+EnvironmentFile=-/opt/phantom-chat/.env
+ExecStart=/opt/phantom-chat/.venv/bin/uvicorn app.main:app --host ${PHANTOM_HOST} --port ${PHANTOM_PORT}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

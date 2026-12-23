@@ -1,0 +1,73 @@
+# Phantom Chat — Nginx 反向代理与防扫描模板（Ubuntu /etc/nginx/sites-available/phantom-chat）
+# 说明：
+#   1. 配合 .env 中的 PHANTOM_HOST=127.0.0.1、PHANTOM_PORT=__BACKEND_PORT__、PHANTOM_TRUST_PROXY_HEADERS=1 使用
+#   2. 监听冷门高位端口 __PUBLIC_PORT__（避开 80/443/8000/8080 常见扫描端口）
+#   3. 对常见漏洞扫描路径直接返回 444（静默掐断连接，不给任何响应）
+
+limit_req_zone $binary_remote_addr zone=phantom_auth:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=phantom_general:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=phantom_conn:10m;
+
+server {
+    listen __PUBLIC_PORT__;
+    listen [::]:__PUBLIC_PORT__;
+    server_name _;
+
+    server_tokens off;
+    client_max_body_size 10m;
+    limit_req_status 429;
+    limit_conn_status 429;
+
+    # 拒绝非常规 HTTP 方法
+    if ($request_method !~ ^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$) {
+        return 444;
+    }
+
+    # 静默丢弃常见扫描器/漏洞探测路径（直接断连，不返回 404）
+    location ~* (^/\.(env|git|svn|hg|DS_Store|htaccess|htpasswd)|^/(wp-admin|wp-login|wp-content|wp-includes|phpmyadmin|pma|adminer|actuator|cgi-bin|vendor|solr|console|manager/html|hudson|jenkins)|\.(php|asp|aspx|jsp|cgi|sql|bak|old|orig|swp|tar|gz|zip)$) {
+        access_log off;
+        return 444;
+    }
+
+    # 登录/注册接口严格 IP 限流（防暴力撞库与恶意注册）
+    location ^~ /api/auth/ {
+        limit_req zone=phantom_auth burst=10 nodelay;
+        limit_conn phantom_conn 10;
+
+        proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # WebSocket 实时聊天通道（长连接透传）
+    location = /ws {
+        limit_conn phantom_conn 20;
+
+        proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 其余 REST API、静态资源与 Web 页面
+    location / {
+        limit_req zone=phantom_general burst=40 nodelay;
+        limit_conn phantom_conn 30;
+
+        proxy_pass http://127.0.0.1:__BACKEND_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

@@ -1,0 +1,32 @@
+# Python / Backend
+backend/.venv/
+backend/data/
+backend/logs/
+backend/uploads/
+backend/.env
+.env
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Flutter / Android
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/android/.gradle/
+app/android/local.properties
+app/android/app/debug/
+app/android/app/release/
+*.apk
+*.aab
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

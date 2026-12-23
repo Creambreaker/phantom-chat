@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>PHANTOM CHAT // 怪盗密信</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="bg-stripes" aria-hidden="true"></div>
+
+  <!-- Auth View -->
+  <section id="auth-view" class="auth-shell">
+    <div class="auth-stack">
+      <div class="auth-card p5-skew-box">
+        <div class="brand-badge">
+          <span class="brand-en">PHANTOM CHAT</span>
+          <span class="brand-cn">怪盗密信 · 公共频道</span>
+        </div>
+
+        <div class="tab-row">
+          <button id="tab-login" class="tab-btn active" type="button">登录 LOGIN</button>
+          <button id="tab-register" class="tab-btn" type="button">注册 JOIN</button>
+        </div>
+
+        <form id="auth-form" autocomplete="on">
+          <label class="field-label">
+            <span>用户名 USERNAME</span>
+            <input id="auth-username" type="text" required minlength="3" maxlength="24" placeholder="3~24位字母/数字/下划线" />
+          </label>
+
+          <label class="field-label">
+            <span>密码 PASSWORD</span>
+            <input id="auth-password" type="password" required minlength="4" maxlength="64" placeholder="至少 4 位密码" />
+          </label>
+
+          <label id="nickname-wrap" class="field-label hidden">
+            <span>昵称 NICKNAME</span>
+            <input id="auth-nickname" type="text" maxlength="24" placeholder="聊天室显示名称" />
+          </label>
+
+          <label id="invite-wrap" class="field-label hidden">
+            <span id="invite-label-text">邀请码 INVITE CODE（若群已开启则必填）</span>
+            <input id="auth-invite-code" type="text" maxlength="64" autocomplete="off" placeholder="输入群邀请码（未开启可留空）" />
+          </label>
+
+          <p id="auth-error" class="error-box hidden"></p>
+          <p id="auth-info" class="info-box hidden"></p>
+
+          <button id="auth-submit" class="p5-btn primary full" type="submit">进入频道 ENTER</button>
+        </form>
+        <p class="auth-tip">支持 iOS / Android 浏览器与手机 App 实时互通</p>
+      </div>
+
+      <div class="auth-footer-actions">
+        <button id="btn-auth-clear-cache" class="p5-btn ghost small" type="button">清除本机缓存</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Chat View -->
+  <section id="chat-view" class="chat-shell hidden">
+    <header class="top-bar">
+      <div class="top-left">
+        <div class="title-ribbon">
+          <span class="brand-en">PHANTOM</span>
+          <span class="brand-sub">LOUNGE</span>
+        </div>
+        <button id="btn-online" class="online-pill" type="button">
+          <span class="dot" id="conn-dot"></span>
+          <span>ONLINE <strong id="online-count">0</strong></span>
+        </button>
+      </div>
+      <div class="top-actions">
+        <button id="btn-admin" class="icon-btn admin-btn hidden" type="button" title="管理员后台">管理后台</button>
+        <button id="btn-profile" class="icon-btn" type="button" title="个人资料">资料</button>
+        <button id="btn-settings" class="icon-btn" type="button" title="设置与清缓存">设置</button>
+      </div>
+    </header>
+
+    <div id="conn-banner" class="conn-banner hidden">连接已断开，正在重连...</div>
+
+    <div class="message-stage">
+      <main id="message-list" class="message-list">
+        <div id="load-more-wrap" class="load-more-wrap hidden">
+          <button id="btn-load-more" class="p5-btn ghost small" type="button">加载更早的历史记录</button>
+        </div>
+        <div id="messages-container"></div>
+      </main>
+
+      <button id="jump-bottom-btn" class="jump-bottom-pill hidden" type="button">↓ 0 条新消息</button>
+
+      <div id="mention-popup" class="mention-popup hidden" role="listbox" aria-label="选择要@的成员"></div>
+    </div>
+
+    <div id="reply-preview-bar" class="reply-preview-bar hidden">
+      <div class="reply-preview-accent"></div>
+      <div class="reply-preview-body">
+        <div id="reply-preview-label" class="reply-preview-label">回复</div>
+        <div id="reply-preview-text" class="reply-preview-text"></div>
+      </div>
+      <button id="btn-cancel-reply" class="reply-cancel-btn" type="button" title="取消回复">✕</button>
+    </div>
+
+    <footer class="composer">
+      <input id="image-input" type="file" accept="image/*" multiple class="hidden" />
+      <button id="btn-pick-image" class="p5-btn dark img-btn" type="button" title="发送图片（支持多选）">发图</button>
+      <textarea id="msg-input" rows="1" maxlength="2000" placeholder="输入消息... 输入 @ 提及成员"></textarea>
+      <button id="btn-send" class="p5-btn primary send-btn" type="button">发送</button>
+    </footer>
+  </section>
+
+  <!-- Online Users Modal -->
+  <div id="modal-online" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>ONLINE MEMBERS // 在线成员</h3>
+        <button class="close-btn" data-close="modal-online" type="button">✕</button>
+      </div>
+      <ul id="online-list" class="online-list"></ul>
+    </div>
+  </div>
+
+  <!-- Profile Modal -->
+  <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>PROFILE // 个人资料</h3>
+        <button class="close-btn" data-close="modal-profile" type="button">✕</button>
+      </div>
+      <div class="profile-avatar-row">
+        <div id="profile-avatar-preview" class="avatar-box large"></div>
+        <div>
+          <input id="avatar-input" type="file" accept="image/*" class="hidden" />
+          <button id="btn-upload-avatar" class="p5-btn primary small" type="button">更换自定义头像</button>
+          <p class="muted-note">自动裁剪为 256×256 方图</p>
+          <p id="profile-username-tag" class="muted-note mono-tag"></p>
+        </div>
+      </div>
+      <label class="field-label">
+        <span>显示昵称</span>
+        <input id="profile-nickname" type="text" maxlength="24" />
+      </label>
+      <p id="profile-msg" class="info-box hidden"></p>
+      <button id="btn-save-profile" class="p5-btn primary full" type="button">保存昵称</button>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card settings-modal-card">
+      <div class="modal-head">
+        <h3>SYSTEM // 设置与缓存</h3>
+        <button class="close-btn" data-close="modal-settings" type="button">✕</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="section-tag">DESKTOP NOTIFICATIONS // 桌面通知</div>
+        <label class="toggle-row">
+          <span>开启浏览器桌面通知</span>
+          <input id="toggle-web-notif" type="checkbox" class="p5-check" />
+        </label>
+        <label class="toggle-row sub-toggle">
+          <span>仅 @我 时弹出桌面通知</span>
+          <input id="toggle-web-notif-mentions" type="checkbox" class="p5-check" />
+        </label>
+        <p id="notif-permission-hint" class="muted-note"></p>
+      </div>
+
+      <hr class="divider" />
+
+      <details id="pwd-details" class="settings-collapsible">
+        <summary class="collapsible-summary">SECURITY // 修改登录密码</summary>
+        <div class="collapsible-body">
+          <label class="field-label">
+            <span>旧密码 OLD PASSWORD</span>
+            <input id="pwd-old" type="password" minlength="4" maxlength="64" placeholder="输入当前密码" />
+          </label>
+          <label class="field-label">
+            <span>新密码 NEW PASSWORD</span>
+            <input id="pwd-new" type="password" minlength="4" maxlength="64" placeholder="输入新密码（至少 4 位）" />
+          </label>
+          <p id="pwd-msg" class="info-box hidden"></p>
+          <button id="btn-change-password" class="p5-btn dark full" type="button">修改密码</button>
+        </div>
+      </details>
+
+      <hr class="divider" />
+
+      <div class="settings-stack">
+        <button id="btn-clear-history" class="p5-btn dark full" type="button">清除本机历史聊天记录（清缓存）</button>
+        <button id="btn-restore-history" class="p5-btn ghost full" type="button">恢复查看服务器历史记录</button>
+        <p id="settings-msg" class="info-box hidden"></p>
+        <hr class="divider" />
+        <button id="btn-logout" class="p5-btn primary full" type="button">退出登录 LOGOUT</button>
+      </div>
+      <p class="muted-note">清除仅影响本机显示，离线也可操作，不会删除服务器中他人的聊天记录。</p>
+    </div>
+  </div>
+
+  <!-- Admin Console Modal (Web Only, Admin Role Only) -->
+  <div id="modal-admin" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card admin-modal-card">
+      <div class="modal-head">
+        <h3>ADMIN CONSOLE // 管理员后台</h3>
+        <div class="admin-head-actions">
+          <button id="btn-admin-refresh" class="p5-btn ghost small" type="button">刷新</button>
+          <button class="close-btn" data-close="modal-admin" type="button">✕</button>
+        </div>
+      </div>
+
+      <div class="admin-tabs">
+        <button id="admin-tab-overview" class="tab-btn active" type="button">系统概况与邀请码</button>
+        <button id="admin-tab-users" class="tab-btn" type="button">注册用户管理</button>
+      </div>
+
+      <p id="admin-feedback" class="info-box hidden"></p>
+
+      <div class="admin-body">
+        <!-- Tab 1: Overview & Invite Code -->
+        <div id="admin-panel-overview" class="admin-panel">
+          <div class="section-tag">SYSTEM STATS // 系统概况</div>
+          <div id="admin-stats-grid" class="stats-grid"></div>
+
+          <hr class="divider" />
+
+          <div class="section-tag">INVITE CODE // 注册邀请码设置</div>
+          <p id="admin-invite-status" class="muted-note"></p>
+          <label class="field-label">
+            <span>当前邀请码（留空表示不启用邀请码）</span>
+            <input id="admin-invite-input" type="text" maxlength="64" autocomplete="off" placeholder="输入新的群邀请码" />
+          </label>
+          <div class="admin-btn-row">
+            <button id="btn-admin-save-invite" class="p5-btn primary small" type="button">保存邀请码</button>
+            <button id="btn-admin-clear-invite" class="p5-btn dark small" type="button">清空(关闭邀请码)</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Registered Users Management -->
+        <div id="admin-panel-users" class="admin-panel hidden">
+          <div class="admin-users-toolbar">
+            <input id="admin-user-search" type="text" placeholder="搜索账号ID / 昵称..." />
+            <span id="admin-user-count" class="muted-note"></span>
+          </div>
+          <div id="admin-users-list" class="admin-users-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-top">
+      <span class="lightbox-hint">iOS 长按图片可“存储到照片”</span>
+      <button id="btn-close-lightbox" class="close-btn" type="button">✕</button>
+    </div>
+    <img id="lightbox-img" alt="原图预览" />
+    <div class="lightbox-bottom">
+      <a id="lightbox-download" class="p5-btn primary" download="phantom-chat.jpg" target="_blank" rel="noopener">保存 / 下载原图</a>
+    </div>
+  </div>
+
+  <!-- Floating Toast -->
+  <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/admin.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

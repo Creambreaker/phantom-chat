@@ -71,12 +71,13 @@ cd "D:\Phantom Chat\backend"
    flutter analyze --no-fatal-infos
    flutter test -r expanded
    ```
-3. **构建 Release APK 并通过 USB 推送安装**：
+3. **构建带版本号的 Release APK 并通过 USB 推送安装**：
+   使用内置构建脚本 `app\build_apk.ps1`（自动读取 `pubspec.yaml` 版本号，生成 `phantom-chat-v<版本>.apk`，清理旧版重复 APK，并同步到 `backend\data\releases\`）：
    ```powershell
-   Set-Location "D:\Phantom Chat\app"
-   flutter clean; flutter pub get; flutter build apk --release
-   Copy-Item "build\app\outputs\flutter-apk\app-release.apk" "D:\Phantom Chat\phantom-chat-v1.apk" -Force
-   & "D:\Android\Sdk\platform-tools\adb.exe" install -r -d "D:\Phantom Chat\phantom-chat-v1.apk"
+   # 标准构建
+   & "D:\Phantom Chat\app\build_apk.ps1"
+   # 全量清理后构建并直接 ADB 安装到手机
+   & "D:\Phantom Chat\app\build_apk.ps1" -Clean -Install
    ```
 
 ### 3.4 云服务器部署与安全加固

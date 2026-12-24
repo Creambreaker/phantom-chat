@@ -48,6 +48,7 @@ void main() {
     expect(find.text('登录 LOGIN'), findsOneWidget);
     expect(find.text('注册 JOIN'), findsOneWidget);
     expect(find.text('清除本机缓存'), findsOneWidget);
+    expect(find.text('http://120.46.94.180:37429'), findsOneWidget);
 
     // Switch to Register tab and verify nickname & invite fields appear
     await tester.tap(find.text('注册 JOIN'));

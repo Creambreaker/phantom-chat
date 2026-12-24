@@ -64,6 +64,7 @@ class Settings:
     storage_min_free_disk_mb: int = 4096
     storage_hard_stop_free_disk_mb: int = 1024
     storage_message_max_age_days: int = 180
+    apk_path: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -89,10 +90,15 @@ class Settings:
     def image_dir(self) -> Path:
         return self.upload_dir / "images"
 
+    @property
+    def releases_dir(self) -> Path:
+        return self.data_dir / "releases"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.avatar_dir.mkdir(parents=True, exist_ok=True)
         self.image_dir.mkdir(parents=True, exist_ok=True)
+        self.releases_dir.mkdir(parents=True, exist_ok=True)
 
 
 def load_settings(data_dir: Path | None = None) -> Settings:
@@ -101,6 +107,8 @@ def load_settings(data_dir: Path | None = None) -> Settings:
         if data_dir is not None
         else Path(os.environ.get("PHANTOM_DATA_DIR", str(BACKEND_ROOT / "data")))
     )
+    resolved_apk_raw = os.environ.get("PHANTOM_APK_PATH", "").strip()
+    resolved_apk = Path(resolved_apk_raw) if resolved_apk_raw else None
     return Settings(
         host=os.environ.get("PHANTOM_HOST", "0.0.0.0"),
         port=int(os.environ.get("PHANTOM_PORT", "8000")),
@@ -126,4 +134,5 @@ def load_settings(data_dir: Path | None = None) -> Settings:
         storage_message_max_age_days=_env_int(
             "PHANTOM_STORAGE_MESSAGE_MAX_AGE_DAYS", 180
         ),
+        apk_path=resolved_apk,
     )

@@ -197,7 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Phantom Chat",
-        version="1.4.0",
+        version="1.4.1",
         lifespan=lifespan,
         root_path=cfg.root_path,
         docs_url=None if cfg.disable_docs else "/docs",
@@ -348,6 +348,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return resolved
 
+    def resolve_apk_file() -> Path | None:
+        if cfg.apk_path is not None and cfg.apk_path.is_file():
+            return cfg.apk_path
+        if cfg.releases_dir.is_dir():
+            candidates: list[tuple[float, str, Path]] = []
+            for entry in cfg.releases_dir.iterdir():
+                if (
+                    entry.is_file()
+                    and not entry.name.startswith(".")
+                    and entry.suffix.lower() == ".apk"
+                ):
+                    try:
+                        mtime = entry.stat().st_mtime
+                    except OSError:
+                        mtime = 0.0
+                    candidates.append((mtime, entry.name, entry))
+            if candidates:
+                candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                return candidates[0][2]
+        return None
+
     # --- Public & Auth ---
 
     @app.get("/api/health")
@@ -362,11 +383,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/config")
     def get_public_config() -> dict[str, Any]:
         invite_code = db.get_setting("invite_code", "")
+        apk_file = resolve_apk_file()
+        apk_info: dict[str, Any] = {
+            "available": False,
+            "filename": "",
+            "size_bytes": 0,
+            "download_url": "/api/download/apk",
+        }
+        if apk_file is not None:
+            try:
+                apk_info = {
+                    "available": True,
+                    "filename": apk_file.name,
+                    "size_bytes": int(apk_file.stat().st_size),
+                    "download_url": "/api/download/apk",
+                }
+            except OSError:
+                pass
         return {
             "invite_required": bool(invite_code),
             "recall_window_seconds": cfg.recall_window_seconds,
             "max_image_bytes": cfg.max_image_bytes,
+            "app_version": app.version,
+            "apk": apk_info,
         }
+
+    @app.get("/api/download/apk")
+    def download_apk():
+        apk_file = resolve_apk_file()
+        if apk_file is None or not apk_file.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="暂无可下载的 Android 安装包",
+            )
+        return FileResponse(
+            path=str(apk_file),
+            media_type="application/vnd.android.package-archive",
+            filename=apk_file.name,
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
     def register(req: RegisterRequest, request: Request) -> dict[str, Any]:

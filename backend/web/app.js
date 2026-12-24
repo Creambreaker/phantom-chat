@@ -61,6 +61,8 @@
   const authError = $("auth-error");
   const authInfo = $("auth-info");
   const authSubmit = $("auth-submit");
+  const btnAuthDownloadApk = $("btn-auth-download-apk");
+  const btnSettingsDownloadApk = $("btn-settings-download-apk");
   const btnAdmin = $("btn-admin");
   const msgList = $("message-list");
   const msgContainer = $("messages-container");
@@ -208,6 +210,43 @@
     }
   }
 
+  function formatFileSizeMb(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1024 * 1024) {
+      return `${Math.max(1, Math.round(n / 1024))} KB`;
+    }
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function updateApkDownloadButtons(apk) {
+    const available = Boolean(apk && apk.available);
+    const url = (apk && apk.download_url) || "/api/download/apk";
+    const filename = (apk && apk.filename) || "phantom-chat.apk";
+    const sizeText = formatFileSizeMb(apk && apk.size_bytes);
+
+    if (btnAuthDownloadApk) {
+      btnAuthDownloadApk.classList.toggle("hidden", !available);
+      if (available) {
+        btnAuthDownloadApk.href = url;
+        btnAuthDownloadApk.setAttribute("download", filename);
+        btnAuthDownloadApk.textContent = sizeText
+          ? `下载 Android APK (${sizeText})`
+          : "下载 Android APK";
+      }
+    }
+    if (btnSettingsDownloadApk) {
+      btnSettingsDownloadApk.classList.toggle("hidden", !available);
+      if (available) {
+        btnSettingsDownloadApk.href = url;
+        btnSettingsDownloadApk.setAttribute("download", filename);
+        btnSettingsDownloadApk.textContent = sizeText
+          ? `下载 Android 客户端 (${sizeText})`
+          : "下载 Android 客户端 (APK)";
+      }
+    }
+  }
+
   async function loadPublicConfig() {
     try {
       const cfg = await apiFetch("/api/config");
@@ -219,6 +258,7 @@
         ? "邀请码 INVITE CODE（当前频道必填）"
         : "邀请码 INVITE CODE（未开启可留空）";
       $("auth-invite-code").required = state.mode === "register" && state.inviteRequired;
+      updateApkDownloadButtons(cfg.apk);
     } catch {}
   }
 

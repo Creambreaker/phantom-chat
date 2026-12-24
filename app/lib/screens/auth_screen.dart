@@ -9,6 +9,11 @@ import '../theme/p5_theme.dart';
 import '../theme/p5_widgets.dart';
 
 class AuthScreen extends StatefulWidget {
+  static const String defaultServerUrl = String.fromEnvironment(
+    'PHANTOM_DEFAULT_SERVER_URL',
+    defaultValue: 'http://120.46.94.180:37429',
+  );
+
   final String initialServerUrl;
   final void Function(String serverUrl, String token, ChatUser user)
       onAuthenticated;
@@ -43,10 +48,10 @@ class _AuthScreenState extends State<AuthScreen> {
     super.initState();
     _serverCtrl.text = widget.initialServerUrl.isNotEmpty
         ? widget.initialServerUrl
-        : 'http://192.168.1.100:8000';
+        : AuthScreen.defaultServerUrl;
     _serverCtrl.addListener(_onServerUrlChanged);
-    if (widget.initialServerUrl.isNotEmpty) {
-      unawaited(_probeServerConfig(widget.initialServerUrl));
+    if (_serverCtrl.text.isNotEmpty) {
+      unawaited(_probeServerConfig(_serverCtrl.text));
     }
   }
 
@@ -266,7 +271,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             keyboardType: TextInputType.url,
                             decoration: const InputDecoration(
                               labelText: '服务器地址 SERVER',
-                              hintText: '例：1.2.3.4:8000',
+                              hintText: '例：120.46.94.180:37429',
                             ),
                           ),
                           const SizedBox(height: 14),

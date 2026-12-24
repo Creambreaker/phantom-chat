@@ -918,7 +918,7 @@ def test_security_headers_robots_and_disable_docs(tmp_path: Path) -> None:
         assert robots.headers["referrer-policy"] == "no-referrer"
         assert "noindex" in robots.headers["x-robots-tag"]
         assert dev_client.get("/openapi.json").status_code == 200
-        assert dev_client.get("/openapi.json").json()["info"]["version"] == "1.4.0"
+        assert dev_client.get("/openapi.json").json()["info"]["version"] == "1.4.1"
 
     prod_cfg = dataclasses.replace(
         load_settings(data_dir=tmp_path / "data_prod"),
@@ -1372,3 +1372,39 @@ def test_messages_per_page_limit_enforcement(client: TestClient) -> None:
     assert max_page.status_code == 200
     assert len(max_page.json()["messages"]) == 45
     assert max_page.json()["has_more"] is False
+
+
+def test_apk_config_and_download(tmp_path: Path) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        # No APK present initially
+        cfg_empty = client.get("/api/config")
+        assert cfg_empty.status_code == 200
+        body = cfg_empty.json()
+        assert body["apk"]["available"] is False
+        assert body["apk"]["filename"] == ""
+        assert body["apk"]["size_bytes"] == 0
+        assert client.get("/api/download/apk").status_code == 404
+
+        # Place two APK files; latest mtime should be selected
+        older = settings.releases_dir / "phantom-chat-v1.4.0.apk"
+        newer = settings.releases_dir / "phantom-chat-v1.4.1.apk"
+        older.write_bytes(b"OLD_APK_BYTES")
+        newer.write_bytes(b"NEW_APK_PAYLOAD_12345")
+        os.utime(older, (1700000000, 1700000000))
+        os.utime(newer, (1700000500, 1700000500))
+
+        cfg_ready = client.get("/api/config")
+        assert cfg_ready.status_code == 200
+        apk_info = cfg_ready.json()["apk"]
+        assert apk_info["available"] is True
+        assert apk_info["filename"] == "phantom-chat-v1.4.1.apk"
+        assert apk_info["size_bytes"] == len(b"NEW_APK_PAYLOAD_12345")
+        assert apk_info["download_url"] == "/api/download/apk"
+
+        dl = client.get("/api/download/apk")
+        assert dl.status_code == 200
+        assert dl.headers["content-type"] == "application/vnd.android.package-archive"
+        assert "phantom-chat-v1.4.1.apk" in dl.headers.get("content-disposition", "")
+        assert dl.content == b"NEW_APK_PAYLOAD_12345"

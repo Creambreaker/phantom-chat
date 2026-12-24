@@ -206,7 +206,8 @@ class ChatApiClient {
     int? afterId,
     int limit = 40,
   }) async {
-    final query = <String, String>{'limit': '$limit'};
+    final safeLimit = limit.clamp(1, 100);
+    final query = <String, String>{'limit': '$safeLimit'};
     if (beforeId != null) query['before_id'] = '$beforeId';
     if (afterId != null && afterId > 0) query['after_id'] = '$afterId';
 

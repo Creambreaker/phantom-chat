@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import (
+    Body,
     Depends,
     FastAPI,
     File,
@@ -38,7 +39,8 @@ from .auth import (
 )
 from .config import Settings, load_settings
 from .db import ChatDB, now_ms
-from .media import delete_upload_url, dir_stats, save_avatar_image, save_chat_image
+from .media import delete_upload_url, save_avatar_image, save_chat_image
+from .storage import InsufficientStorageError, StorageManager
 from .ws_manager import ConnectionManager
 
 _AT_TRIGGER_RE = re.compile(r"(?<![a-zA-Z0-9_])@")
@@ -104,6 +106,22 @@ class AdminUpdateUserRequest(BaseModel):
     is_banned: bool | None = None
 
 
+class AdminStoragePolicyUpdateRequest(BaseModel):
+    auto_cleanup_enabled: Any = None
+    cleanup_interval_minutes: Any = None
+    image_max_age_days: Any = None
+    max_uploads_mb: Any = None
+    min_free_disk_mb: Any = None
+    hard_stop_free_disk_mb: Any = None
+    message_max_age_days: Any = None
+
+
+class AdminStorageCleanupRequest(BaseModel):
+    include_orphans: bool = True
+    vacuum: bool = False
+    override_image_max_age_days: Any = None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     cfg.ensure_dirs()
@@ -118,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     ws_manager = ConnectionManager()
+    storage_manager = StorageManager(cfg, db)
     auth_limiter = RateLimiter(cfg.rate_limit_auth_per_min, 60.0)
     msg_limiter = RateLimiter(cfg.rate_limit_msg_per_min, 60.0)
 
@@ -144,19 +163,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 except Exception:
                     pass
 
+        async def _storage_maintenance_loop() -> None:
+            await asyncio.sleep(30)
+            while True:
+                interval_minutes = 60
+                try:
+                    policy = storage_manager.get_policy()
+                    interval_minutes = max(5, int(policy["cleanup_interval_minutes"]))
+                    if policy["auto_cleanup_enabled"]:
+                        await storage_manager.run_cleanup(
+                            trigger="scheduled",
+                            include_orphans=True,
+                            vacuum=False,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                await asyncio.sleep(interval_minutes * 60)
+
         pruner_task = asyncio.create_task(_stale_ws_pruner())
+        storage_task = asyncio.create_task(_storage_maintenance_loop())
         try:
             yield
         finally:
             pruner_task.cancel()
-            try:
-                await pruner_task
-            except asyncio.CancelledError:
-                pass
+            storage_task.cancel()
+            for task in (pruner_task, storage_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(
         title="Phantom Chat",
-        version="1.3.0",
+        version="1.4.0",
         lifespan=lifespan,
         root_path=cfg.root_path,
         docs_url=None if cfg.disable_docs else "/docs",
@@ -166,6 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.db = db
     app.state.ws_manager = ws_manager
+    app.state.storage_manager = storage_manager
     app.state.auth_limiter = auth_limiter
     app.state.msg_limiter = msg_limiter
 
@@ -537,6 +579,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         raw = await file.read(cfg.max_image_bytes + 1)
         try:
+            await storage_manager.ensure_space_for_upload(len(raw))
+        except InsufficientStorageError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                detail=str(exc),
+            ) from exc
+
+        try:
             saved = save_chat_image(raw, cfg)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -635,23 +685,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         _ = auth_ctx
         db_stats = db.get_stats()
-        db_size_bytes = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
-        avatar_count, avatar_bytes = dir_stats(cfg.avatar_dir)
-        image_count, image_bytes = dir_stats(cfg.image_dir)
+        storage_status = storage_manager.get_status()
+        disk_usage = storage_status["stats"]
         return {
             "user_count": db_stats["user_count"],
             "banned_count": db_stats["banned_count"],
             "session_count": db_stats["session_count"],
             "message_count": db_stats["message_count"],
             "online_count": ws_manager.online_count(),
-            "db_size_bytes": db_size_bytes,
-            "avatar_count": avatar_count,
-            "avatar_bytes": avatar_bytes,
-            "image_count": image_count,
-            "image_bytes": image_bytes,
-            "upload_file_count": avatar_count + image_count,
-            "upload_total_bytes": avatar_bytes + image_bytes,
-            "total_disk_bytes": db_size_bytes + avatar_bytes + image_bytes,
+            "db_size_bytes": disk_usage["db_size_bytes"],
+            "wal_size_bytes": disk_usage["wal_size_bytes"],
+            "avatar_count": disk_usage["avatar_count"],
+            "avatar_bytes": disk_usage["avatar_bytes"],
+            "image_count": disk_usage["image_count"],
+            "image_bytes": disk_usage["image_bytes"],
+            "upload_file_count": disk_usage["upload_file_count"],
+            "upload_total_bytes": disk_usage["upload_total_bytes"],
+            "total_disk_bytes": (
+                disk_usage["db_size_bytes"]
+                + disk_usage["avatar_bytes"]
+                + disk_usage["image_bytes"]
+            ),
+            "disk_total_bytes": disk_usage["disk_total_bytes"],
+            "disk_used_bytes": disk_usage["disk_used_bytes"],
+            "disk_free_bytes": disk_usage["disk_free_bytes"],
+            "disk_used_percent": disk_usage["disk_used_percent"],
+            "last_cleanup": storage_status["last_cleanup"],
+        }
+
+    @app.get("/api/admin/storage")
+    def admin_get_storage(
+        auth_ctx: tuple[dict[str, Any], str] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        _ = auth_ctx
+        return storage_manager.get_status()
+
+    @app.put("/api/admin/storage")
+    def admin_update_storage(
+        req: AdminStoragePolicyUpdateRequest,
+        auth_ctx: tuple[dict[str, Any], str] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        _ = auth_ctx
+        updates = req.model_dump(exclude_unset=True)
+        try:
+            storage_manager.update_policy(updates)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        return storage_manager.get_status()
+
+    @app.post("/api/admin/storage/cleanup")
+    async def admin_cleanup_storage(
+        req: AdminStorageCleanupRequest | None = Body(default=None),
+        auth_ctx: tuple[dict[str, Any], str] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        _ = auth_ctx
+        params = req if req is not None else AdminStorageCleanupRequest()
+        override = params.override_image_max_age_days
+        if override is not None:
+            if (
+                not isinstance(override, int)
+                or isinstance(override, bool)
+                or override < 0
+                or override > 3650
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="override_image_max_age_days 必须在 0 到 3650 之间",
+                )
+        report = await storage_manager.run_cleanup(
+            trigger="manual",
+            include_orphans=bool(params.include_orphans),
+            vacuum=bool(params.vacuum),
+            override_image_max_age_days=override,
+        )
+        status_data = storage_manager.get_status()
+        return {
+            "ok": True,
+            "report": report,
+            **status_data,
         }
 
     @app.get("/api/admin/users")

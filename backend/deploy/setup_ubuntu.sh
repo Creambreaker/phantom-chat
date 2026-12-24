@@ -73,6 +73,15 @@ else
   echo "==> Keeping existing ${ENV_FILE} (not overwritten)."
 fi
 
+echo "==> Configuring systemd-journald log limits (300M / 14day)..."
+sudo mkdir -p /etc/systemd/journald.conf.d
+sudo tee /etc/systemd/journald.conf.d/phantom-chat.conf >/dev/null <<'EOF'
+[Journal]
+SystemMaxUse=300M
+MaxRetentionSec=14day
+EOF
+sudo systemctl restart systemd-journald
+
 echo "==> Installing systemd service..."
 sudo cp deploy/phantom-chat.service /etc/systemd/system/phantom-chat.service
 sudo sed -i "s|/opt/phantom-chat|${APP_DIR}|g" /etc/systemd/system/phantom-chat.service

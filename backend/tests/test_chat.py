@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import io
+import os
+import random
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -915,7 +918,7 @@ def test_security_headers_robots_and_disable_docs(tmp_path: Path) -> None:
         assert robots.headers["referrer-policy"] == "no-referrer"
         assert "noindex" in robots.headers["x-robots-tag"]
         assert dev_client.get("/openapi.json").status_code == 200
-        assert dev_client.get("/openapi.json").json()["info"]["version"] == "1.3.0"
+        assert dev_client.get("/openapi.json").json()["info"]["version"] == "1.4.0"
 
     prod_cfg = dataclasses.replace(
         load_settings(data_dir=tmp_path / "data_prod"),
@@ -925,3 +928,447 @@ def test_security_headers_robots_and_disable_docs(tmp_path: Path) -> None:
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404
         assert prod_client.get("/api/health").status_code == 200
+
+
+def make_noisy_jpeg(width: int = 1200, height: int = 1200, seed: int = 1) -> bytes:
+    rng = random.Random(seed)
+    raw = rng.randbytes(width * height * 3)
+    img = Image.frombytes("RGB", (width, height), raw)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_storage_policy_defaults_auth_validation_and_manual_vacuum(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    settings = load_settings(data_dir=data_dir)
+    assert settings.storage_auto_cleanup_enabled is True
+    assert settings.storage_cleanup_interval_minutes == 60
+    assert settings.storage_image_max_age_days == 90
+    assert settings.storage_max_uploads_mb == 10240
+    assert settings.storage_min_free_disk_mb == 4096
+    assert settings.storage_hard_stop_free_disk_mb == 1024
+    assert settings.storage_message_max_age_days == 180
+
+    with TestClient(create_app(settings)) as client:
+        admin_tok, _ = login_user(client, "0000", "0000")
+        member_tok, _ = register_user(client, "morgana", "pass1234", "摩尔加纳")
+
+        # Member must be rejected with 403 on all admin storage/stats routes
+        assert client.get("/api/admin/storage", headers=auth_headers(member_tok)).status_code == 403
+        assert (
+            client.put(
+                "/api/admin/storage",
+                headers=auth_headers(member_tok),
+                json={"image_max_age_days": 30},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post("/api/admin/storage/cleanup", headers=auth_headers(member_tok)).status_code
+            == 403
+        )
+        assert client.get("/api/admin/stats", headers=auth_headers(member_tok)).status_code == 403
+
+        # /api/admin/stats includes disk and WAL fields
+        stats_res = client.get("/api/admin/stats", headers=auth_headers(admin_tok))
+        assert stats_res.status_code == 200
+        stats = stats_res.json()
+        for key in (
+            "disk_total_bytes",
+            "disk_used_bytes",
+            "disk_free_bytes",
+            "disk_used_percent",
+            "wal_size_bytes",
+            "last_cleanup",
+        ):
+            assert key in stats
+
+        # /api/admin/storage returns expected default policy and stats
+        st_res = client.get("/api/admin/storage", headers=auth_headers(admin_tok))
+        assert st_res.status_code == 200
+        st_body = st_res.json()
+        assert st_body["policy"] == {
+            "auto_cleanup_enabled": True,
+            "cleanup_interval_minutes": 60,
+            "image_max_age_days": 90,
+            "max_uploads_mb": 10240,
+            "min_free_disk_mb": 4096,
+            "hard_stop_free_disk_mb": 1024,
+            "message_max_age_days": 180,
+        }
+        assert st_body["stats"]["disk_total_bytes"] > 0
+
+        # Invalid type / bool-as-int / range / cross-field rejections must be atomic (no partial writes)
+        invalid_payloads = [
+            {"auto_cleanup_enabled": "yes", "image_max_age_days": 30},
+            {"image_max_age_days": True},
+            {"cleanup_interval_minutes": 1, "image_max_age_days": 30},
+            {"message_max_age_days": -1},
+            {"min_free_disk_mb": 1000, "hard_stop_free_disk_mb": 2000},
+        ]
+        for bad in invalid_payloads:
+            bad_res = client.put(
+                "/api/admin/storage",
+                headers=auth_headers(admin_tok),
+                json=bad,
+            )
+            assert bad_res.status_code == 400, f"Expected 400 for {bad}, got {bad_res.status_code}"
+            current = client.get("/api/admin/storage", headers=auth_headers(admin_tok)).json()["policy"]
+            assert current["image_max_age_days"] == 90
+            assert current["min_free_disk_mb"] == 4096
+            assert current["hard_stop_free_disk_mb"] == 1024
+
+        # Valid partial update persists across app restart
+        upd = client.put(
+            "/api/admin/storage",
+            headers=auth_headers(admin_tok),
+            json={"image_max_age_days": 45, "message_max_age_days": 120},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["policy"]["image_max_age_days"] == 45
+        assert upd.json()["policy"]["message_max_age_days"] == 120
+
+        # Empty-body POST /api/admin/storage/cleanup succeeds with defaults
+        empty_cleanup = client.post(
+            "/api/admin/storage/cleanup",
+            headers=auth_headers(admin_tok),
+        )
+        assert empty_cleanup.status_code == 200, empty_cleanup.text
+        c_body = empty_cleanup.json()
+        assert c_body["ok"] is True
+        assert c_body["report"]["wal_checkpointed"] >= 0
+        assert c_body["last_cleanup"] is not None
+
+        # Invalid override_image_max_age_days -> 400
+        bad_override = client.post(
+            "/api/admin/storage/cleanup",
+            headers=auth_headers(admin_tok),
+            json={"override_image_max_age_days": -5},
+        )
+        assert bad_override.status_code == 400
+
+        # Manual VACUUM triggers wal_checkpointed == 1 and vacuumed == 1
+        vac = client.post(
+            "/api/admin/storage/cleanup",
+            headers=auth_headers(admin_tok),
+            json={"include_orphans": False, "vacuum": True},
+        )
+        assert vac.status_code == 200, vac.text
+        assert vac.json()["report"]["wal_checkpointed"] == 1
+        assert vac.json()["report"]["vacuumed"] == 1
+
+    # Restart app -> app_settings remains authoritative
+    with TestClient(create_app(settings)) as restarted:
+        admin_tok2, _ = login_user(restarted, "0000", "0000")
+        persisted = restarted.get("/api/admin/storage", headers=auth_headers(admin_tok2)).json()["policy"]
+        assert persisted["image_max_age_days"] == 45
+        assert persisted["message_max_age_days"] == 120
+
+
+def test_storage_age_based_image_expiration(tmp_path: Path) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        admin_tok, _ = login_user(client, "0000", "0000")
+        tok, _ = register_user(client, "futaba", "pass1234", "佐仓双叶")
+
+        old_img = client.post(
+            "/api/messages/image",
+            headers=auth_headers(tok),
+            files={"file": ("old.png", make_test_image(400, 300, (200, 0, 0)), "image/png")},
+            data={"caption": "老图"},
+        ).json()["message"]
+
+        new_img = client.post(
+            "/api/messages/image",
+            headers=auth_headers(tok),
+            files={"file": ("new.png", make_test_image(400, 300, (0, 200, 0)), "image/png")},
+            data={"caption": "新图"},
+        ).json()["message"]
+
+        reply_msg = client.post(
+            "/api/messages/text",
+            headers=auth_headers(tok),
+            json={"content": "回复老图", "reply_to_id": old_img["id"]},
+        ).json()["message"]
+
+        old_full = settings.image_dir / Path(old_img["image_url"]).name
+        old_thumb = settings.image_dir / Path(old_img["thumb_url"]).name
+        new_full = settings.image_dir / Path(new_img["image_url"]).name
+        new_thumb = settings.image_dir / Path(new_img["thumb_url"]).name
+        assert old_full.exists() and old_thumb.exists()
+        assert new_full.exists() and new_thumb.exists()
+
+        # Backdate old_img beyond the 90-day default
+        expired_ts = now_ms() - 91 * 86_400_000
+        with app.state.db._connect() as conn:
+            conn.execute("UPDATE messages SET created_at = ? WHERE id = ?", (expired_ts, old_img["id"]))
+
+        res = client.post("/api/admin/storage/cleanup", headers=auth_headers(admin_tok))
+        assert res.status_code == 200, res.text
+        report = res.json()["report"]
+        assert report["expired_image_messages"] == 1
+        assert not old_full.exists()
+        assert not old_thumb.exists()
+        assert new_full.exists() and new_thumb.exists()
+
+        # Message row & reply linkage preserved with cleared image_url/thumb_url
+        msgs = client.get("/api/messages?limit=20", headers=auth_headers(tok)).json()["messages"]
+        by_id = {m["id"]: m for m in msgs}
+        assert old_img["id"] in by_id
+        assert by_id[old_img["id"]]["msg_type"] == "image"
+        assert by_id[old_img["id"]]["image_url"] == ""
+        assert by_id[old_img["id"]]["thumb_url"] == ""
+        assert by_id[old_img["id"]]["image_w"] == 0
+        assert by_id[old_img["id"]]["image_h"] == 0
+        assert by_id[old_img["id"]]["content"] == "老图"
+
+        assert by_id[new_img["id"]]["image_url"] == new_img["image_url"]
+        assert client.get(new_img["image_url"]).status_code == 200
+
+        assert by_id[reply_msg["id"]]["reply_to_id"] == old_img["id"]
+        assert by_id[reply_msg["id"]]["reply_to"]["id"] == old_img["id"]
+        assert by_id[reply_msg["id"]]["reply_to"]["msg_type"] == "image"
+
+
+def test_storage_uploads_quota_fifo_and_missing_file_resilience(tmp_path: Path) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        admin_tok, _ = login_user(client, "0000", "0000")
+        tok, _ = register_user(client, "yusuke", "pass1234", "喜多川祐介")
+
+        # Upload 5 noisy JPEGs (~250-350 KB/pair each) to exceed 1 MB quota while leaving newest <= 90%
+        uploaded = []
+        for idx in range(5):
+            r = client.post(
+                "/api/messages/image",
+                headers=auth_headers(tok),
+                files={"file": (f"big_{idx}.jpg", make_noisy_jpeg(640, 640, seed=10 + idx), "image/jpeg")},
+            )
+            assert r.status_code == 201, r.text
+            uploaded.append(r.json()["message"])
+
+        # Delete the oldest image's files manually to verify missing-file resilience in FIFO loop
+        first_full = settings.image_dir / Path(uploaded[0]["image_url"]).name
+        first_thumb = settings.image_dir / Path(uploaded[0]["thumb_url"]).name
+        first_full.unlink()
+        first_thumb.unlink()
+
+        # Set max_uploads_mb = 1 MB
+        put_res = client.put(
+            "/api/admin/storage",
+            headers=auth_headers(admin_tok),
+            json={"max_uploads_mb": 1},
+        )
+        assert put_res.status_code == 200
+
+        before_bytes = put_res.json()["stats"]["upload_total_bytes"]
+        assert before_bytes > 1024 * 1024
+
+        cleanup_res = client.post("/api/admin/storage/cleanup", headers=auth_headers(admin_tok))
+        assert cleanup_res.status_code == 200, cleanup_res.text
+        c_body = cleanup_res.json()
+        assert c_body["report"]["quota_expired_messages"] >= 2
+        assert c_body["stats"]["upload_total_bytes"] <= int(1024 * 1024 * 0.90)
+
+        # Oldest row (missing files) and older rows were expired; newest image stays intact
+        msgs = client.get("/api/messages?limit=20", headers=auth_headers(tok)).json()["messages"]
+        by_id = {m["id"]: m for m in msgs}
+        assert by_id[uploaded[0]["id"]]["image_url"] == ""
+        assert by_id[uploaded[0]["id"]]["thumb_url"] == ""
+        assert by_id[uploaded[-1]["id"]]["image_url"] != ""
+        assert (settings.image_dir / Path(uploaded[-1]["image_url"]).name).exists()
+
+
+def test_storage_message_retention_180_days_and_disable_zero(tmp_path: Path) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        admin_tok, _ = login_user(client, "0000", "0000")
+        tok, _ = register_user(client, "haru", "pass1234", "奥村春")
+
+        # Default message_max_age_days is 180
+        policy = client.get("/api/admin/storage", headers=auth_headers(admin_tok)).json()["policy"]
+        assert policy["message_max_age_days"] == 180
+
+        old_text = client.post(
+            "/api/messages/text",
+            headers=auth_headers(tok),
+            json={"content": "181天前的文字"},
+        ).json()["message"]
+
+        old_img = client.post(
+            "/api/messages/image",
+            headers=auth_headers(tok),
+            files={"file": ("old_ret.png", make_test_image(300, 300), "image/png")},
+        ).json()["message"]
+
+        newer_reply = client.post(
+            "/api/messages/text",
+            headers=auth_headers(tok),
+            json={"content": "10天前的回复", "reply_to_id": old_text["id"]},
+        ).json()["message"]
+
+        old_img_file = settings.image_dir / Path(old_img["image_url"]).name
+        old_thumb_file = settings.image_dir / Path(old_img["thumb_url"]).name
+        assert old_img_file.exists() and old_thumb_file.exists()
+
+        expired_msg_ts = now_ms() - 181 * 86_400_000
+        recent_msg_ts = now_ms() - 10 * 86_400_000
+        with app.state.db._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET created_at = ? WHERE id IN (?, ?)",
+                (expired_msg_ts, old_text["id"], old_img["id"]),
+            )
+            conn.execute(
+                "UPDATE messages SET created_at = ? WHERE id = ?",
+                (recent_msg_ts, newer_reply["id"]),
+            )
+
+        res = client.post("/api/admin/storage/cleanup", headers=auth_headers(admin_tok))
+        assert res.status_code == 200, res.text
+        assert res.json()["report"]["deleted_messages"] == 2
+        assert not old_img_file.exists()
+        assert not old_thumb_file.exists()
+
+        msgs = client.get("/api/messages?limit=20", headers=auth_headers(tok)).json()["messages"]
+        assert [m["id"] for m in msgs] == [newer_reply["id"]]
+        assert msgs[0]["reply_to_id"] is None
+        assert msgs[0]["reply_to"] is None
+
+        # Setting message_max_age_days = 0 disables message deletion
+        upd = client.put(
+            "/api/admin/storage",
+            headers=auth_headers(admin_tok),
+            json={"message_max_age_days": 0},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["policy"]["message_max_age_days"] == 0
+
+        very_old_ts = now_ms() - 400 * 86_400_000
+        with app.state.db._connect() as conn:
+            conn.execute("UPDATE messages SET created_at = ? WHERE id = ?", (very_old_ts, newer_reply["id"]))
+
+        res2 = client.post("/api/admin/storage/cleanup", headers=auth_headers(admin_tok))
+        assert res2.status_code == 200
+        assert res2.json()["report"]["deleted_messages"] == 0
+
+        msgs2 = client.get("/api/messages?limit=20", headers=auth_headers(tok)).json()["messages"]
+        assert [m["id"] for m in msgs2] == [newer_reply["id"]]
+
+
+def test_storage_orphan_file_gc(tmp_path: Path) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        admin_tok, _ = login_user(client, "0000", "0000")
+        tok, _ = register_user(client, "makoto", "pass1234", "新岛真")
+
+        av_url = client.post(
+            "/api/me/avatar",
+            headers=auth_headers(tok),
+            files={"file": ("av.png", make_test_image(300, 300), "image/png")},
+        ).json()["user"]["avatar_url"]
+        img_msg = client.post(
+            "/api/messages/image",
+            headers=auth_headers(tok),
+            files={"file": ("ref.png", make_test_image(300, 300), "image/png")},
+        ).json()["message"]
+
+        ref_avatar = settings.avatar_dir / Path(av_url).name
+        ref_image = settings.image_dir / Path(img_msg["image_url"]).name
+        ref_thumb = settings.image_dir / Path(img_msg["thumb_url"]).name
+
+        # Create old orphans (> 10 min) and a recent orphan (< 10 min)
+        old_orphan_img = settings.image_dir / "orphan_old.jpg"
+        old_orphan_av = settings.avatar_dir / "orphan_old_av.jpg"
+        fresh_orphan_img = settings.image_dir / "orphan_fresh.jpg"
+        old_orphan_img.write_bytes(b"old-orphan-image")
+        old_orphan_av.write_bytes(b"old-orphan-avatar")
+        fresh_orphan_img.write_bytes(b"fresh-orphan-image")
+
+        old_mtime = time.time() - 900  # 15 minutes ago
+        for p in (old_orphan_img, old_orphan_av, ref_avatar, ref_image, ref_thumb):
+            os.utime(p, (old_mtime, old_mtime))
+
+        res = client.post(
+            "/api/admin/storage/cleanup",
+            headers=auth_headers(admin_tok),
+            json={"include_orphans": True, "vacuum": False},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["report"]["orphan_files_deleted"] == 2
+        assert not old_orphan_img.exists()
+        assert not old_orphan_av.exists()
+        assert fresh_orphan_img.exists()
+        assert ref_avatar.exists()
+        assert ref_image.exists()
+        assert ref_thumb.exists()
+
+
+def test_storage_hard_stop_507_allows_text_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = load_settings(data_dir=tmp_path / "data")
+    real_usage = shutil.disk_usage(tmp_path)
+    usage_cls = type(real_usage)
+
+    with TestClient(create_app(settings)) as client:
+        tok, _ = register_user(client, "sumire", "pass1234", "芳泽堇")
+
+        # Mock free disk below 1024 MB hard stop (e.g., 500 MB)
+        total_b = 40 * 1024 * 1024 * 1024
+        free_b = 500 * 1024 * 1024
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda _path: usage_cls(total_b, total_b - free_b, free_b),
+        )
+
+        img_res = client.post(
+            "/api/messages/image",
+            headers=auth_headers(tok),
+            files={"file": ("blocked.png", make_test_image(300, 300), "image/png")},
+        )
+        assert img_res.status_code == 507, img_res.text
+        assert img_res.json()["detail"]
+
+        # Text chat via HTTP and WebSocket must continue working normally
+        txt_res = client.post(
+            "/api/messages/text",
+            headers=auth_headers(tok),
+            json={"content": "磁盘紧张时文字照常发送"},
+        )
+        assert txt_res.status_code == 201, txt_res.text
+
+        with client.websocket_connect(f"/ws?token={tok}") as ws:
+            ws.receive_json()  # init
+            ws.receive_json()  # presence
+            ws.send_json({"type": "send_text", "content": "WS文字正常"})
+            ws_msg = ws.receive_json()
+            assert ws_msg["type"] == "message"
+            assert ws_msg["message"]["content"] == "WS文字正常"
+
+
+def test_messages_per_page_limit_enforcement(client: TestClient) -> None:
+    tok, _ = register_user(client, "akechi", "pass1234", "明智")
+    for idx in range(45):
+        r = client.post(
+            "/api/messages/text",
+            headers=auth_headers(tok),
+            json={"content": f"msg-{idx}"},
+        )
+        assert r.status_code == 201
+
+    assert client.get("/api/messages?limit=101", headers=auth_headers(tok)).status_code == 422
+    assert client.get("/api/messages?limit=0", headers=auth_headers(tok)).status_code == 422
+
+    default_page = client.get("/api/messages", headers=auth_headers(tok))
+    assert default_page.status_code == 200
+    assert len(default_page.json()["messages"]) == 40
+    assert default_page.json()["has_more"] is True
+
+    max_page = client.get("/api/messages?limit=100", headers=auth_headers(tok))
+    assert max_page.status_code == 200
+    assert len(max_page.json()["messages"]) == 45
+    assert max_page.json()["has_more"] is False

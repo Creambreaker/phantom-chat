@@ -230,7 +230,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await _store.setClearAllPending(false);
   }
 
-  Future<void> _loadLatestFromServer() async {
+  Future<void> _loadLatestFromServer({bool rethrowError = false}) async {
     try {
       await _resolvePendingClearIfNeeded();
       final page = await _api.fetchMessages(
@@ -256,8 +256,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } on ApiException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
         await _forceLogout();
+        return;
       }
-    } catch (_) {}
+      if (rethrowError) rethrow;
+    } catch (_) {
+      if (rethrowError) rethrow;
+    }
   }
 
   Future<void> _catchUpAfterReconnect() async {
@@ -305,6 +309,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _mergeMessages(page.messages);
       setState(() {});
       await _store.saveCachedMessages(_messages);
+      if (mounted && (page.messages.isEmpty || !_hasMore)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已加载全部历史记录')),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -669,6 +678,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     var okCount = 0;
     var failCount = 0;
+    String? lastError;
     try {
       for (var i = 0; i < paths.length; i++) {
         if (mounted && paths.length > 1) {
@@ -681,13 +691,33 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           );
           _onIncomingMessage(msg);
           okCount++;
-        } catch (_) {
+        } on ApiException catch (e) {
+          if (e.statusCode == 401 || e.statusCode == 403) {
+            await _forceLogout();
+            return;
+          }
           failCount++;
+          if (e.message.trim().isNotEmpty) {
+            lastError = e.message.trim();
+          }
+        } catch (e) {
+          failCount++;
+          final msg = e.toString().trim();
+          if (msg.isNotEmpty) {
+            lastError = msg;
+          }
         }
       }
       if (mounted && failCount > 0) {
+        final detailSuffix =
+            lastError != null && lastError.isNotEmpty ? '：$lastError' : '';
+        final text = okCount > 0
+            ? '图片发送完成：成功 $okCount 张，失败 $failCount 张$detailSuffix'
+            : (lastError != null && lastError.isNotEmpty
+                ? '图片发送失败：$lastError'
+                : '图片发送失败（$failCount 张）');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('图片发送完成：成功 $okCount 张，失败 $failCount 张')),
+          SnackBar(content: Text(text)),
         );
       }
     } finally {
@@ -860,11 +890,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             _clearedBeforeId = 0;
             _clearAllPending = false;
           });
-          await _loadLatestFromServer();
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('已恢复加载服务器历史记录')),
-          );
+          try {
+            await _loadLatestFromServer(rethrowError: true);
+            if (!mounted) return;
+            final String feedback;
+            if (_hasMore) {
+              feedback =
+                  '已恢复最新 ${_messages.length} 条记录，可在顶部点击「加载更早的历史记录」分页查看';
+            } else if (_messages.isNotEmpty) {
+              feedback = '已恢复全部服务器历史记录（共 ${_messages.length} 条）';
+            } else {
+              feedback = '服务器上暂无历史记录';
+            }
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(feedback)),
+            );
+          } catch (_) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('已重置本地清理标记，当前离线，联网后将自动加载最新记录'),
+              ),
+            );
+          }
         },
         onBgAlertEnabledChanged: (enabled) async {
           _bgAlertEnabled = enabled;
@@ -995,6 +1043,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                         onLongPress: () =>
                                             _openMessageActions(msg),
                                         onTapImage: () {
+                                          if (msg.imageUrl.trim().isEmpty &&
+                                              msg.thumbUrl.trim().isEmpty) {
+                                            return;
+                                          }
                                           final fullUrl = resolveMediaUrl(
                                             widget.serverUrl,
                                             msg.imageUrl,

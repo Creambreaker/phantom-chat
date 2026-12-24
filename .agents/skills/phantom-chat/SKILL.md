@@ -9,14 +9,17 @@ description: >-
   cloud servers in this workspace.
 ---
 
-# Phantom Chat 项目开发与运维 Skill（v1.3）
+# Phantom Chat 项目开发与运维 Skill（v1.4）
 
 本工作区（`D:\Phantom Chat`）的唯一事实来源为本 Skill 与根目录 [skill.md](../../../skill.md)。
 
 ## 1. 产品定位与硬约束
-- **当前版本**：`v1.3.0`（后端 FastAPI `1.3.0` + Flutter `1.3.0+4`）。
-- **形态**：面向熟人小圈子（约 10~50 人）的**注册式唯一公共聊天室**，支持实时文字与多选图片收发（每图一窗无配文，App 端支持相册多选与拍照）、自定义头像与昵称、引用回复、限时撤回、`@提及`补全与高亮、5 分钟时间分隔、未读回底胶囊、历史分页查看、在线成员实时列表（多端去重）、离线可操作的本机清历史/清缓存（不影响云端公共记录）、全屏缩放看图并保存到相册 `PhantomChat`。
-- **双端互通与权限分层**：Flutter Android App（包名 `com.phantomchat.app`）+ FastAPI 同端口内置 Web 聊天页（免备案时通过 `http://<公网IP>:<高位端口>` 即可供 iOS Safari 与 PC 浏览器访问）。**管理员后台仅在 Web 端向 `role == "admin"` 账号开放**（默认初始化管理员 `0000` / 昵称 `KING`），支持系统概况、邀请码开关与注册用户管理（编辑/重置密码/封禁/删除）；App 端不含管理后台。
+- **当前版本**：`v1.4.0`（后端 FastAPI `1.4.0` + Flutter `1.4.0+5`）。
+- **形态**：面向熟人小圈子（约 10~50 人）的**注册式唯一公共聊天室**，支持实时文字与多选图片收发（每图一窗无配文，App 端支持相册多选与拍照）、自定义头像与昵称、引用回复、限时撤回、`@提及`补全与高亮、5 分钟时间分隔、未读回底胶囊、按需分页历史恢复（`GET /api/messages` 严格校验 `limit ∈ [1, 100]`，恢复历史仅拉最新单批 40 条再按需翻页）、在线成员实时列表（多端去重）、离线可操作的本机清历史/清缓存（不影响云端公共记录）、全屏缩放看图并保存到相册 `PhantomChat`（过期图片双端展示不可点击的「图片已过期自动清理」占位块）。
+- **双端互通与权限分层**：Flutter Android App（包名 `com.phantomchat.app`）+ FastAPI 同端口内置 Web 聊天页（免备案时通过 `http://<公网IP>:<高位端口>` 即可供 iOS Safari 与 PC 浏览器访问）。**管理员后台仅在 Web 端向 `role == "admin"` 账号开放**（默认初始化管理员 `0000` / 昵称 `KING`），支持系统概况（含磁盘空间）、邀请码开关、注册用户管理（编辑/重置密码/封禁/删除）与**「存储与自动清理」**控制面板；App 端不含管理后台。
+- **自动存储治理与 40GB 防爆盘**：
+  - 后端 `backend/app/storage.py` 提供周期/手动 6 步清理流水线：默认 **180 天文字消息保留**（`0` 关闭，删文前解绑 `reply_to_id`）、**90 天图片优雅过期**（保留时间线与回复）、**10 GB `uploads/` 配额 FIFO**（清理至 90% 低水位）、**4 GB 剩余磁盘紧急兜底清理**与 **1 GB 硬熔断保护**（图片上传返回 HTTP `507`，纯文字聊天不受影响）、**孤儿文件 GC**（10 分钟保护窗）、**SQLite WAL `TRUNCATE` + 条件/手动 `VACUUM`**；配置通过 `PHANTOM_STORAGE_*` 初始化并支持管理员后台热更新（`/api/admin/storage`、`/api/admin/storage/cleanup`）。
+  - Ubuntu 部署脚本 `deploy/setup_ubuntu.sh` 自动配置 `systemd-journald` 日志上限（`SystemMaxUse=300M`、`MaxRetentionSec=14day`）。
 - **服务器安全防御与 Nginx 预留**：
   - 默认本地开发/直连模式 `PHANTOM_TRUST_PROXY_HEADERS=0`（忽略伪造 `X-Forwarded-For` 防限流绕过）且保留 `/docs`；
   - 生产环境通过 `.env` 控制 `PHANTOM_DISABLE_DOCS=1`、冷门高位端口与 `fail2ban`；接入 Nginx 时设置 `PHANTOM_HOST=127.0.0.1` + `PHANTOM_TRUST_PROXY_HEADERS=1` + `PHANTOM_TRUSTED_PROXY_IPS=127.0.0.1,::1`，配合 `backend/deploy/nginx-phantom-chat.conf.template` 提供边缘限流与 `444` 静默丢弃扫描。
@@ -77,4 +80,4 @@ cd "D:\Phantom Chat\backend"
    ```
 
 ### 3.4 云服务器部署与安全加固
-按 [DEPLOY_GUIDE.md](../../../backend/deploy/DEPLOY_GUIDE.md) 上传 `backend/` 并运行 `deploy/setup_ubuntu.sh`（支持 `--port 37429` 直连高位端口，或 `--with-nginx --port 37429` 一键接入 Nginx 防扫描反代与 `fail2ban`）。
+按 [DEPLOY_GUIDE.md](../../../backend/deploy/DEPLOY_GUIDE.md) 上传 `backend/` 并运行 `deploy/setup_ubuntu.sh`（自动限制 `journald` 日志至 `300M / 14day`，支持 `--port 37429` 直连高位端口，或 `--with-nginx --port 37429` 一键接入 Nginx 防扫描反代与 `fail2ban`）。

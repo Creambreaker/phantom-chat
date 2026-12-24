@@ -446,35 +446,72 @@ class ChatMessageTile extends StatelessWidget {
   }
 
   Widget _buildImageBubble(bool isMine, bool mentionedMe) {
-    final thumbUrl = resolveMediaUrl(
-      serverUrl,
-      message.thumbUrl.isNotEmpty ? message.thumbUrl : message.imageUrl,
-    );
+    final isExpired =
+        message.thumbUrl.trim().isEmpty && message.imageUrl.trim().isEmpty;
+    final thumbUrl = isExpired
+        ? ''
+        : resolveMediaUrl(
+            serverUrl,
+            message.thumbUrl.isNotEmpty ? message.thumbUrl : message.imageUrl,
+          );
 
-    return GestureDetector(
-      onTap: onTapImage,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 230),
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: isMine ? P5Colors.red : P5Colors.panel,
-          border: Border.all(
-            color: mentionedMe ? P5Colors.red : P5Colors.white,
-            width: 2,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: mentionedMe ? P5Colors.red : Colors.black,
-              offset: Offset(isMine ? -4 : 4, 4),
-              blurRadius: 0,
-            ),
-          ],
+    final bubble = Container(
+      constraints: const BoxConstraints(maxWidth: 230),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: isMine ? P5Colors.red : P5Colors.panel,
+        border: Border.all(
+          color: mentionedMe ? P5Colors.red : P5Colors.white,
+          width: 2,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (message.replyTo != null)
-              _buildReplyQuote(message.replyTo!, isMine),
+        boxShadow: [
+          BoxShadow(
+            color: mentionedMe ? P5Colors.red : Colors.black,
+            offset: Offset(isMine ? -4 : 4, 4),
+            blurRadius: 0,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (message.replyTo != null)
+            _buildReplyQuote(message.replyTo!, isMine),
+          if (isExpired)
+            Container(
+              width: 196,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+              decoration: BoxDecoration(
+                color: P5Colors.black,
+                border: Border.all(
+                  color: isMine
+                      ? const Color(0x88FFFFFF)
+                      : const Color(0xFF4A4A4A),
+                  width: 1.5,
+                ),
+              ),
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.image_not_supported_outlined,
+                    color: P5Colors.muted,
+                    size: 26,
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    '图片已过期自动清理',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: P5Colors.muted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
             CachedNetworkImage(
               imageUrl: thumbUrl,
               fit: BoxFit.cover,
@@ -493,16 +530,24 @@ class ChatMessageTile extends StatelessWidget {
                 ),
               ),
             ),
-            if (message.content.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(message.content, style: P5TextStyles.chatBody),
-              ),
-            ],
+          if (message.content.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(message.content, style: P5TextStyles.chatBody),
+            ),
           ],
-        ),
+        ],
       ),
+    );
+
+    if (isExpired) {
+      return bubble;
+    }
+
+    return GestureDetector(
+      onTap: onTapImage,
+      child: bubble,
     );
   }
 }

@@ -46,6 +46,7 @@
     reconnectDelay: 1000,
     manualClose: false,
     uploadingImages: false,
+    loadingOlder: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -534,13 +535,22 @@
       }
 
       if (m.msg_type === "image") {
-        const img = document.createElement("img");
-        img.className = "chat-thumb";
-        img.src = m.thumb_url || m.image_url;
-        img.alt = m.content || "聊天图片";
-        img.loading = "lazy";
-        img.addEventListener("click", () => openLightbox(m.image_url));
-        bubble.appendChild(img);
+        const thumbSrc = (m.thumb_url || "").trim();
+        const imgSrc = (m.image_url || "").trim();
+        if (!thumbSrc && !imgSrc) {
+          const ph = document.createElement("div");
+          ph.className = "expired-image-placeholder";
+          ph.textContent = "图片已过期自动清理";
+          bubble.appendChild(ph);
+        } else {
+          const img = document.createElement("img");
+          img.className = "chat-thumb";
+          img.src = thumbSrc || imgSrc;
+          img.alt = m.content || "聊天图片";
+          img.loading = "lazy";
+          img.addEventListener("click", () => openLightbox(imgSrc || thumbSrc));
+          bubble.appendChild(img);
+        }
         if (m.content) {
           const cap = document.createElement("div");
           cap.className = "img-caption";
@@ -830,15 +840,37 @@
   }
 
   async function loadOlderMessages() {
-    if (!state.messages.length || !state.hasMore) return;
-    const oldestId = state.messages[0].id;
-    const qs = new URLSearchParams({ before_id: String(oldestId), limit: "30" });
-    if (state.clearedBeforeId > 0) qs.set("after_id", String(state.clearedBeforeId));
-    const data = await apiFetch(`/api/messages?${qs.toString()}`);
-    state.hasMore = Boolean(data.has_more);
-    mergeMessages(data.messages || [], { prepend: true });
-    persistCachedMessages();
-    renderMessages({ preserveScroll: true });
+    if (state.loadingOlder) return;
+    if (!state.messages.length || !state.hasMore) {
+      showToast("已加载全部历史记录");
+      return;
+    }
+    state.loadingOlder = true;
+    const btnLoadMore = $("btn-load-more");
+    const defaultLabel = "加载更早的历史记录";
+    if (btnLoadMore) {
+      btnLoadMore.disabled = true;
+      btnLoadMore.textContent = "加载中...";
+    }
+    try {
+      const oldestId = state.messages[0].id;
+      const qs = new URLSearchParams({ before_id: String(oldestId), limit: "30" });
+      if (state.clearedBeforeId > 0) qs.set("after_id", String(state.clearedBeforeId));
+      const data = await apiFetch(`/api/messages?${qs.toString()}`);
+      state.hasMore = Boolean(data.has_more);
+      const added = mergeMessages(data.messages || [], { prepend: true });
+      persistCachedMessages();
+      renderMessages({ preserveScroll: true });
+      if (!added.length || !state.hasMore) {
+        showToast("已加载全部历史记录");
+      }
+    } finally {
+      state.loadingOlder = false;
+      if (btnLoadMore) {
+        btnLoadMore.disabled = false;
+        btnLoadMore.textContent = defaultLabel;
+      }
+    }
   }
 
   async function catchUpMissedMessages() {
@@ -1110,6 +1142,7 @@
 
     let okCount = 0;
     let failCount = 0;
+    let lastErrorMsg = "";
     try {
       for (let i = 0; i < total; i++) {
         if (total > 1) showToast(`正在发送图片 (${i + 1}/${total})...`, 4000);
@@ -1126,12 +1159,19 @@
             renderMessages({ scrollToBottom: true });
           }
           okCount += 1;
-        } catch {
+        } catch (err) {
           failCount += 1;
+          lastErrorMsg = (err && err.message) ? err.message : "图片上传失败";
+          if (err && err.status === 507) {
+            break;
+          }
         }
       }
       if (failCount > 0) {
-        showToast(`图片发送完成：成功 ${okCount} 张，失败 ${failCount} 张`);
+        const msg = okCount === 0 && lastErrorMsg
+          ? lastErrorMsg
+          : `图片发送完成：成功 ${okCount} 张，失败 ${failCount} 张（${lastErrorMsg}）`;
+        showToast(msg, 4000);
       } else if (total > 1) {
         showToast(`已发送 ${okCount} 张图片`);
       }
@@ -1237,7 +1277,8 @@
   });
 
   $("btn-settings").addEventListener("click", () => {
-    settingsMsg.classList.add("hidden");
+    settingsMsg.className = "info-box hidden";
+    settingsMsg.textContent = "";
     pwdMsg.classList.add("hidden");
     updateNotifUi();
     openModal("modal-settings");
@@ -1316,8 +1357,8 @@
     setReplyTarget(null);
     resetUnread();
     renderMessages();
+    settingsMsg.className = "info-box";
     settingsMsg.textContent = "已清除本机历史聊天记录与缓存";
-    settingsMsg.classList.remove("hidden");
     showToast("已清除本机缓存");
   });
 
@@ -1329,10 +1370,19 @@
     try {
       await loadInitialMessages();
       closeModal("modal-settings");
-      showToast("已恢复服务器历史记录");
-    } catch (err) {
-      settingsMsg.textContent = err.message || "当前离线，联网后将自动恢复";
-      settingsMsg.classList.remove("hidden");
+      if (state.hasMore) {
+        showToast(
+          `已恢复最新 ${state.messages.length} 条记录，可点击顶部「加载更早的历史记录」分页查看`,
+          3800
+        );
+      } else if (state.messages.length > 0) {
+        showToast(`已恢复全部可用服务器记录（共 ${state.messages.length} 条）`, 3200);
+      } else {
+        showToast("当前暂无服务器历史记录");
+      }
+    } catch {
+      settingsMsg.className = "error-box";
+      settingsMsg.textContent = "当前离线，已重置本地清理标记，联网后将自动加载最新记录";
     }
   });
 

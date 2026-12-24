@@ -15,6 +15,16 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
 def _env_csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
@@ -47,10 +57,25 @@ class Settings:
     root_path: str = ""
     disable_docs: bool = False
     cors_origins: tuple[str, ...] = ("*",)
+    storage_auto_cleanup_enabled: bool = True
+    storage_cleanup_interval_minutes: int = 60
+    storage_image_max_age_days: int = 90
+    storage_max_uploads_mb: int = 10240
+    storage_min_free_disk_mb: int = 4096
+    storage_hard_stop_free_disk_mb: int = 1024
+    storage_message_max_age_days: int = 180
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "chat.db"
+
+    @property
+    def db_wal_path(self) -> Path:
+        return Path(f"{self.db_path}-wal")
+
+    @property
+    def db_shm_path(self) -> Path:
+        return Path(f"{self.db_path}-shm")
 
     @property
     def upload_dir(self) -> Path:
@@ -88,4 +113,17 @@ def load_settings(data_dir: Path | None = None) -> Settings:
         root_path=os.environ.get("PHANTOM_ROOT_PATH", "").strip(),
         disable_docs=_env_bool("PHANTOM_DISABLE_DOCS", False),
         cors_origins=_env_csv("PHANTOM_CORS_ORIGINS", ("*",)),
+        storage_auto_cleanup_enabled=_env_bool("PHANTOM_STORAGE_AUTO_CLEANUP", True),
+        storage_cleanup_interval_minutes=_env_int(
+            "PHANTOM_STORAGE_CLEANUP_INTERVAL_MINUTES", 60
+        ),
+        storage_image_max_age_days=_env_int("PHANTOM_STORAGE_IMAGE_MAX_AGE_DAYS", 90),
+        storage_max_uploads_mb=_env_int("PHANTOM_STORAGE_MAX_UPLOADS_MB", 10240),
+        storage_min_free_disk_mb=_env_int("PHANTOM_STORAGE_MIN_FREE_DISK_MB", 4096),
+        storage_hard_stop_free_disk_mb=_env_int(
+            "PHANTOM_STORAGE_HARD_STOP_FREE_DISK_MB", 1024
+        ),
+        storage_message_max_age_days=_env_int(
+            "PHANTOM_STORAGE_MESSAGE_MAX_AGE_DAYS", 180
+        ),
     )

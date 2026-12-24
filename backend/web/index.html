@@ -212,6 +212,7 @@
       <div class="admin-tabs">
         <button id="admin-tab-overview" class="tab-btn active" type="button">系统概况与邀请码</button>
         <button id="admin-tab-users" class="tab-btn" type="button">注册用户管理</button>
+        <button id="admin-tab-storage" class="tab-btn" type="button">存储与自动清理</button>
       </div>
 
       <p id="admin-feedback" class="info-box hidden"></p>
@@ -243,6 +244,82 @@
             <span id="admin-user-count" class="muted-note"></span>
           </div>
           <div id="admin-users-list" class="admin-users-list"></div>
+        </div>
+
+        <!-- Tab 3: Storage & Auto Cleanup -->
+        <div id="admin-panel-storage" class="admin-panel hidden">
+          <div class="section-tag">DISK &amp; QUOTA // 磁盘与上传配额</div>
+          <div class="storage-meters">
+            <div class="storage-meter-card">
+              <div class="storage-meter-head">
+                <span class="storage-meter-label">服务器磁盘容量</span>
+                <span id="storage-disk-text" class="storage-meter-val">-</span>
+              </div>
+              <div class="storage-progress-track">
+                <div id="storage-disk-bar" class="storage-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="storage-disk-sub" class="storage-meter-sub">-</div>
+            </div>
+
+            <div class="storage-meter-card">
+              <div class="storage-meter-head">
+                <span class="storage-meter-label">uploads/ 媒体配额</span>
+                <span id="storage-uploads-text" class="storage-meter-val">-</span>
+              </div>
+              <div class="storage-progress-track">
+                <div id="storage-uploads-bar" class="storage-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="storage-uploads-sub" class="storage-meter-sub">-</div>
+            </div>
+          </div>
+
+          <div id="storage-breakdown-grid" class="stats-grid"></div>
+
+          <hr class="divider" />
+
+          <div class="section-tag">AUTO CLEANUP POLICY // 自动清理策略</div>
+          <label class="toggle-row">
+            <span>开启后台定时自动清理（按策略过期图片、配额 FIFO 与孤儿文件回收）</span>
+            <input id="storage-auto-cleanup" type="checkbox" class="p5-check" />
+          </label>
+
+          <div class="storage-policy-grid">
+            <label class="field-label">
+              <span>巡检间隔（分钟，5~10080）</span>
+              <input id="storage-interval-min" type="number" min="5" max="10080" step="1" />
+            </label>
+            <label class="field-label">
+              <span>图片自动过期天数（0=永久）</span>
+              <input id="storage-image-age-days" type="number" min="0" max="3650" step="1" />
+            </label>
+            <label class="field-label">
+              <span>uploads/ 上限（MB，0=不限）</span>
+              <input id="storage-max-uploads-mb" type="number" min="0" max="1048576" step="1" />
+            </label>
+            <label class="field-label">
+              <span>低磁盘触发清理阈值（MB，0=关闭）</span>
+              <input id="storage-min-free-mb" type="number" min="0" max="1048576" step="1" />
+            </label>
+            <label class="field-label">
+              <span>硬停传图阈值（MB，低于则 HTTP 507）</span>
+              <input id="storage-hard-stop-mb" type="number" min="0" max="1048576" step="1" />
+            </label>
+            <label class="field-label">
+              <span>文字消息保留天数（0=永久，默认 180）</span>
+              <input id="storage-message-age-days" type="number" min="0" max="3650" step="1" />
+            </label>
+          </div>
+
+          <div class="admin-btn-row">
+            <button id="btn-storage-save-policy" class="p5-btn primary small" type="button">保存存储策略</button>
+            <button id="btn-storage-cleanup-now" class="p5-btn dark small" type="button">立即按策略清理 + 孤儿文件回收</button>
+            <button id="btn-storage-vacuum-now" class="p5-btn ghost small" type="button">压缩数据库（WAL + VACUUM）</button>
+          </div>
+
+          <hr class="divider" />
+
+          <div class="section-tag">LAST CLEANUP // 最近清理报告</div>
+          <div id="storage-last-cleanup" class="storage-last-cleanup"></div>
         </div>
       </div>
     </div>

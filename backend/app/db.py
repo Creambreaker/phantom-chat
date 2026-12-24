@@ -105,6 +105,7 @@ class ChatDB:
                     created_at    INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_id_desc ON messages(id DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
 
                 CREATE TABLE IF NOT EXISTS app_settings (
                     key   TEXT PRIMARY KEY,
@@ -680,6 +681,151 @@ class ChatDB:
             has_more = len(rows) > limit
             items = [self._message_dict(r) for r in reversed(rows[:limit])]
             return items, has_more
+
+    # --- Storage & Maintenance ---
+
+    def list_active_image_messages(
+        self,
+        *,
+        older_than_ms: int | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 1000))
+        with self._connect() as conn:
+            if older_than_ms is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, image_url, thumb_url, created_at
+                    FROM messages
+                    WHERE msg_type = 'image'
+                      AND (image_url != '' OR thumb_url != '')
+                      AND created_at < ?
+                    ORDER BY created_at ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (older_than_ms, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, image_url, thumb_url, created_at
+                    FROM messages
+                    WHERE msg_type = 'image'
+                      AND (image_url != '' OR thumb_url != '')
+                    ORDER BY created_at ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def expire_message_media(self, msg_ids: list[int]) -> int:
+        if not msg_ids:
+            return 0
+        updated = 0
+        with self._connect() as conn:
+            for i in range(0, len(msg_ids), 500):
+                chunk = msg_ids[i : i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"""
+                    UPDATE messages
+                    SET image_url = '', thumb_url = '', image_w = 0, image_h = 0
+                    WHERE id IN ({placeholders})
+                      AND (image_url != '' OR thumb_url != '' OR image_w != 0 OR image_h != 0)
+                    """,
+                    tuple(chunk),
+                )
+                if cur.rowcount and cur.rowcount > 0:
+                    updated += int(cur.rowcount)
+        return updated
+
+    def list_referenced_upload_urls(self) -> set[str]:
+        urls: set[str] = set()
+        with self._connect() as conn:
+            for row in conn.execute(
+                "SELECT avatar_url FROM users WHERE avatar_url != ''"
+            ).fetchall():
+                urls.add(str(row["avatar_url"]))
+            for row in conn.execute(
+                "SELECT image_url, thumb_url FROM messages WHERE image_url != '' OR thumb_url != ''"
+            ).fetchall():
+                if row["image_url"]:
+                    urls.add(str(row["image_url"]))
+                if row["thumb_url"]:
+                    urls.add(str(row["thumb_url"]))
+        return urls
+
+    def delete_messages_older_than(
+        self,
+        cutoff_ms: int,
+        *,
+        batch_size: int = 500,
+    ) -> tuple[int, list[str]]:
+        batch_size = max(1, batch_size)
+        deleted_count = 0
+        media_urls: list[str] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, image_url, thumb_url FROM messages WHERE created_at < ? ORDER BY id ASC",
+                (cutoff_ms,),
+            ).fetchall()
+            if not rows:
+                return 0, []
+
+            msg_ids: list[int] = []
+            for row in rows:
+                msg_ids.append(int(row["id"]))
+                if row["image_url"]:
+                    media_urls.append(str(row["image_url"]))
+                if row["thumb_url"]:
+                    media_urls.append(str(row["thumb_url"]))
+
+            for i in range(0, len(msg_ids), batch_size):
+                chunk = msg_ids[i : i + batch_size]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"UPDATE messages SET reply_to_id = NULL WHERE reply_to_id IN ({placeholders})",
+                    tuple(chunk),
+                )
+                cur = conn.execute(
+                    f"DELETE FROM messages WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                )
+                if cur.rowcount and cur.rowcount > 0:
+                    deleted_count += int(cur.rowcount)
+
+        return deleted_count, media_urls
+
+    def maintain_database(self, *, vacuum: bool = False) -> dict[str, int]:
+        wal_path = Path(f"{self.db_path}-wal")
+        shm_path = Path(f"{self.db_path}-shm")
+        with self._connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+        if vacuum:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=30.0,
+                isolation_level=None,
+            )
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            finally:
+                conn.close()
+
+        db_size_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_size_bytes = wal_path.stat().st_size if wal_path.exists() else 0
+        shm_size_bytes = shm_path.stat().st_size if shm_path.exists() else 0
+        return {
+            "wal_checkpointed": 1,
+            "vacuumed": 1 if vacuum else 0,
+            "db_size_bytes": db_size_bytes,
+            "wal_size_bytes": wal_size_bytes,
+            "shm_size_bytes": shm_size_bytes,
+        }
 
     # --- Stats ---
 
